@@ -1,45 +1,70 @@
+var Logger = {
+  error(obj,text){
+    if(!showLog.error)return;
+    const errorObj = Object.values(obj).find(data => data instanceof Error)
+    console.log(`❌️[error] ${text} \n${errorObj?.toString()??"not found error object"} \nstack:\n${errorObj?.stack??"stack not found"} \ndata:\n${JSON.stringify(obj,null,logJsonIndent)}`)
+  },
+  warn(obj,text){
+    if(!showLog.warn)return;
+    console.log(`🟧[warning] ${text} \ndata:\n${JSON.stringify(obj,null,logJsonIndent)}`)
+  },
+  info(obj,text){
+    if(!showLog.info)return;
+    console.log(`🟦[info] ${text} \ndata:\n${JSON.stringify(obj,null,logJsonIndent)}`)
+  },
+  debug(obj,text){
+    if(!showLog.debug)return;
+    console.log(`⬜️[debug] ${text} \ndata:\n${JSON.stringify(obj,null,logJsonIndent)}`)
+  },
+  assert(bool,text,obj){
+    if(!showLog.assert)return;
+    if(bool === false){ 
+      console.log(`🫖[assert] ${text} \ndata:\n${obj?JSON.stringify(obj,null,logJsonIndent):"data not found"}`)
+    }
+  }
+}
 var Promise = class{
-
   constructor(callback){
     this.state = "pending"
     this.value = undefined
     this.reason = undefined
     this.handlers = []
     const resolve = (value) => {
+      if(value instanceof Promise){
+        value.then(resolve,reject)
+        return
+      }
       this.value = value
       this.state = "fulfilled"
       this._runHandlers()
-      }
+    }
     const reject = (reason) => {
       this.reason = reason
       this.state = "rejected"
       this._runHandlers()
-      }
-
+    }
     try{
       callback(resolve,reject)
-      }
-    catch(e){
+    }catch(e){
       reject(e)
-      }
     }
+  }
   _runHandlers(){
     if(this.state === "pending")return;
-    setTimeout(() => {
+    queueMicrotask(() => {
       for(const {onFulfilled,onRejected} of this.handlers){
         if(this.state === "fulfilled" && onFulfilled){
           onFulfilled(this.value)
           continue;
-          }
+        }
         if(this.state === "rejected" && onRejected){
           onRejected(this.reason)
           continue;
-          }
         }
+      }
       this.handlers = []
-      },0)
-    }
-
+    })
+  }
   then(onFulfilled,onRejected){
     return new Promise((resolve,reject) => {
       const handler = {
@@ -57,31 +82,63 @@ var Promise = class{
           }catch(error){
             reject(error)
           }}:reject
-        }
+      }
       this.handlers.push(handler)
       if(this.state !== 'pending')this._runHandlers();
-      })
-    }
-  
+    })
+  }
   catch(onRejected){
     return this.then(null,onRejected)
-    }
-
+  }
   _handleResolution(result,resolve,reject){
-    if(this === result)throw TypeError("do not return this in then/catch")
+    if(this === result)throw new TypeError("do not return this in then/catch")
     if(result instanceof Promise){
       result.then(resolve,reject)
-      }
-    else{
+    }else{
       resolve(result)
-      }
     }
   }
+  static resolve(value){
+    return value instanceof Promise?value:new Promise((resolve) => resolve(value))
+  }
+  static all(promises = []){
+    const arrayPromise = [...promises]
+    if(arrayPromise.length === 0)return Promise.resolve([]);
+    return new Promise((resolve,reject) => {
+      let data = []
+      const amount = arrayPromise.length
+      let resolveAmount = 0
+      let rejected = false
+      for(const [i,promise] of arrayPromise.map(Promise.resolve).entries()){
+        promise.then(value => {
+          if(rejected)return;
+          resolveAmount++
+          data[i] = value
+          if(amount === resolveAmount)resolve(data);
+        },
+        e => {
+          if(rejected)return;
+          rejected = true
+          reject(e)
+        })
+      }
+    })
+  }
+}
 
-
+let microtaskQueue = []
+let macrotaskQueue = []
 let timeoutQueue = []
-
 let runningGenes = []
+let callStack = []
+
+var queueMicrotask = (callback) => {
+  if(typeof callback !== "function"){
+    Logger.error({value:callback},"[queueMicrotask] do not add not function value")
+    throw new TypeError("[queueMicrotask] do not add not function value")
+  }
+  microtaskQueue.push(callback)
+};
 
 var setTimeout = (func,time,...args) => {
   const funcRunTime = api.now() + time
@@ -91,51 +148,61 @@ var setTimeout = (func,time,...args) => {
       if(funcRunTime <= runTime){
         timeoutQueue.splice(i,0,{runTime:funcRunTime,func,interval:null,args})
         break add;
-        }
       }
-    timeoutQueue.push({runTime:funcRunTime,func,interval:null,args})
     }
+    timeoutQueue.push({runTime:funcRunTime,func,interval:null,args})
   }
+}
 
 var setInterval = (func,interval,...args) => {
   const funcRunTime = api.now() + interval
   add: {
     for(let i = 0;i<timeoutQueue.length;i++){
       const {runTime} = timeoutQueue[i]
-      if(funcRunTime <= runTime){
+      if(funcRunTime < runTime){
         timeoutQueue.splice(i,0,{runTime:funcRunTime,func,interval,args})
         break add;
-        }
       }
-    timeoutQueue.push({runTime:funcRunTime,func,interval,args})
     }
+    timeoutQueue.push({runTime:funcRunTime,func,interval,args})
   }
+}
 
 tick = () => {
+  while(callStack.length > 0){
+    try{
+      callStack[0]()
+      }catch(e){Logger.error({e},"callStackRunner")}
+      callStack.shift()
+    }
+  if(callStack.length === 0){
+    callStack.push(...microtaskQueue)
+    microtaskQueue = []
+  }
+  if(callStack.length === 0 && runningGenes.length > 0){
+    callStack.push(() => {
+      runningGenes = runningGenes.filter(gene => {
+        try{return !gene.next().done}
+        catch(e){
+          Logger.error({e},"runningGenes")
+          return false
+        }
+      })
+    })
+  }
+  if(callStack.length === 0 && macrotaskQueue.length > 0){
+    callStack.push(macrotaskQueue[0])
+    macrotaskQueue.shift()
+  }
   const now = api.now()
-  while(true){
-    if(timeoutQueue.length === 0)break;
+  while(timeoutQueue.length !== 0){
     if(timeoutQueue[0].runTime > now)break;
     const {runTime,func,interval,args} = timeoutQueue[0]
-    timeoutQueue.shift()
     if(interval != null){
       setInterval(func,interval,...args)
-      }
-    try{ 
-      func(...args)
-      }
-    catch(e){
-      Logger.error("run async function",e)
-      }
     }
-  runningGenes.filter(gene => {
-    try{
-      return !gene.next().done
-      }
-    catch(e){
-      Logger.error("run generator in tick",e)
-      return false
-      }
-    }) 
+    macrotaskQueue.push(() => {
+      try{func()}catch(e){Logger.error({e},"setTimeout/setInterval")}
+    })
+    timeoutQueue.shift()
   }
-
